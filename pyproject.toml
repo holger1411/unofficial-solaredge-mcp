@@ -22,3 +22,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+# Make test collection independent of the editable-install state, which is
+# flaky with setuptools editable .pth files on recent CPython.
+pythonpath = ["src"]
+testpaths = ["tests"]
