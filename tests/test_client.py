@@ -5,7 +5,7 @@ import respx
 
 from solaredge_mcp.config import Settings
 from solaredge_mcp.client import SolarEdgeClient
-from solaredge_mcp.errors import RateLimitError, AuthError, DailyLimitExceeded
+from solaredge_mcp.errors import RateLimitError, AuthError, DailyLimitExceeded, ServerError
 
 BASE = "https://api.test"
 
@@ -67,3 +67,19 @@ def test_daily_limit_blocks_before_request():
     client.get_inventory(1)
     with pytest.raises(DailyLimitExceeded):
         client.get_details(1)
+
+
+@respx.mock
+def test_503_maps_to_server_error():
+    respx.get(f"{BASE}/site/1/overview").mock(return_value=httpx.Response(503, text="down"))
+    client = make_client()
+    with pytest.raises(ServerError):
+        client.get_overview(1)
+
+
+@respx.mock
+def test_timeout_maps_to_server_error():
+    respx.get(f"{BASE}/site/1/overview").mock(side_effect=httpx.TimeoutException("timed out"))
+    client = make_client()
+    with pytest.raises(ServerError):
+        client.get_overview(1)

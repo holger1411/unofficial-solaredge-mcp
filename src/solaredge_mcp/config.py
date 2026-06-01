@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 from pydantic import AliasChoices, Field
+from pydantic import ValidationError as PydanticValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from .errors import ConfigError
 
 
 class Settings(BaseSettings):
@@ -37,5 +40,13 @@ class Settings(BaseSettings):
 
 
 def get_settings() -> Settings:
-    """Build a Settings instance (raises pydantic ValidationError if incomplete)."""
-    return Settings()
+    """Build a Settings instance, surfacing missing/invalid config as ConfigError."""
+    try:
+        return Settings()
+    except PydanticValidationError as exc:
+        missing = [".".join(str(p) for p in err["loc"]) for err in exc.errors()]
+        raise ConfigError(
+            "Invalid or missing configuration. Set api_key and anlagen_id "
+            "(site id) in .env or the environment.",
+            {"fields": missing},
+        ) from exc

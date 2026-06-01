@@ -41,3 +41,14 @@ def test_energy_analysis_forwards_meters_filter():
     client = FakeClient()
     energy_analysis(client, site_id=1, time_range="today", now=NOW, meters="PRODUCTION")
     assert client.last_args[4] == "PRODUCTION"
+
+
+def test_energy_analysis_custom_range_passes_through():
+    client = FakeClient()
+    data, _ = energy_analysis(
+        client, site_id=1, time_range="custom",
+        start_date="2026-05-01 00:00:00", end_date="2026-05-10 00:00:00", now=NOW,
+    )
+    assert client.last_args[1] == "2026-05-01 00:00:00"
+    assert client.last_args[2] == "2026-05-10 00:00:00"
+    assert data["time_range"] == "custom"
