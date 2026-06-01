@@ -96,6 +96,11 @@ def solaredge_forecast(
 
 def main() -> None:
     """Entry point: run the server over stdio."""
+    # httpx logs each request URL at INFO, which would expose the api_key query
+    # parameter in stderr. Keep its logger at WARNING so the key is never logged.
+    import logging
+
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     mcp.run()
 
 
