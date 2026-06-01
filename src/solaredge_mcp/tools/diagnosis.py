@@ -19,7 +19,7 @@ def _inverter_health(inventory: dict[str, Any]) -> list[dict[str, Any]]:
         inverters.append({
             "name": inv.get("name"),
             "model": inv.get("model"),
-            "serial_number": inv.get("serialNumber"),
+            "serial_number": inv.get("serialNumber") or inv.get("SN"),
             "cpu_version": inv.get("cpuVersion"),
             "connected_optimizers": inv.get("connectedOptimizers"),
         })
@@ -51,7 +51,7 @@ def _battery_health(storage: dict[str, Any]) -> dict[str, Any] | None:
     return {
         "serial_number": battery.get("serialNumber"),
         "model_number": battery.get("modelNumber"),
-        "state_of_charge_pct": latest.get("stateOfCharge"),
+        "state_of_charge_pct": latest.get("stateOfCharge", latest.get("batteryPercentageState")),
         "battery_state": latest.get("batteryState"),
         "soh": battery_soh(battery.get("nameplate"), latest.get("fullPackEnergyAvailable")),
     }

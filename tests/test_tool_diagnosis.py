@@ -64,3 +64,27 @@ def test_stale_data_flagged():
     client.get_overview = lambda site_id: {"overview": {"lastUpdateTime": "2026-05-30 11:55:00"}}
     data, _ = diagnosis(client, site_id=1, check_type="health", now=NOW)
     assert data["data_freshness"]["is_fresh"] is False
+
+
+def test_inverter_serial_from_live_SN_field():
+    """Live API returns inverter serial as 'SN', not 'serialNumber'."""
+    client = FakeClient()
+    client.get_inventory = lambda site_id: {"Inventory": {"inverters": [
+        {"name": "Inverter 1", "model": "SE10K", "cpuVersion": "4.24.22",
+         "SN": "7B05530B-DE", "connectedOptimizers": 25},
+    ]}}
+    data, _ = diagnosis(client, site_id=1, check_type="health", now=NOW)
+    assert data["inverters"][0]["serial_number"] == "7B05530B-DE"
+
+
+def test_battery_soc_from_live_batteryPercentageState_field():
+    """Live API returns battery SoC as 'batteryPercentageState', not 'stateOfCharge'."""
+    client = FakeClient()
+    client.get_storage_data = lambda site_id, start_time, end_time: {"storageData": {
+        "batteryCount": 1, "batteries": [{
+            "serialNumber": "BAT-1", "nameplate": 9200, "modelNumber": "SE-9.2",
+            "telemetries": [{"timeStamp": "2026-06-01 11:50:00", "batteryState": 3,
+                             "batteryPercentageState": 88, "fullPackEnergyAvailable": 9031}],
+        }]}}
+    data, _ = diagnosis(client, site_id=1, check_type="comprehensive", now=NOW)
+    assert data["battery"]["state_of_charge_pct"] == 88
