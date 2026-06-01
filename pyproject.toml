@@ -1,8 +1,23 @@
 [project]
-name = "solaredge-mcp"
+name = "unofficial-solaredge-mcp"
 version = "0.1.0"
-description = "MCP server for SolarEdge solar monitoring"
+description = "Unofficial MCP server for the SolarEdge Monitoring API"
+readme = "README.md"
 requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Holger Koenemann", email = "office@holgerkoenemann.de" }]
+keywords = ["mcp", "solaredge", "solar", "claude", "model-context-protocol", "monitoring"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "License :: OSI Approved :: MIT License",
+    "Intended Audience :: Developers",
+    "Topic :: Home Automation",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
 dependencies = [
     "mcp>=1.27",
     "httpx>=0.28",
@@ -12,6 +27,11 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "respx>=0.21"]
+
+[project.urls]
+Homepage = "https://github.com/holger1411/unofficial-solaredge-mcp"
+Repository = "https://github.com/holger1411/unofficial-solaredge-mcp"
+Issues = "https://github.com/holger1411/unofficial-solaredge-mcp/issues"
 
 [project.scripts]
 solaredge-mcp = "solaredge_mcp.server:main"
