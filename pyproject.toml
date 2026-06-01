@@ -1,0 +1,30 @@
+[project]
+name = "solaredge-mcp"
+version = "0.1.0"
+description = "MCP server for SolarEdge solar monitoring"
+requires-python = ">=3.10"
+dependencies = [
+    "mcp>=1.27",
+    "httpx>=0.28",
+    "pydantic>=2.10",
+    "pydantic-settings>=2.6",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "respx>=0.21"]
+
+[project.scripts]
+solaredge-mcp = "solaredge_mcp.server:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+# Make test collection independent of the editable-install state, which is
+# flaky with setuptools editable .pth files on recent CPython.
+pythonpath = ["src"]
+testpaths = ["tests"]
