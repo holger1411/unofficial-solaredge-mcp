@@ -15,7 +15,25 @@ from .tools.energy_analysis import energy_analysis as _energy_analysis
 from .tools.forecast import forecast as _forecast
 from .tools.live_status import live_status as _live_status
 
-mcp = FastMCP(name="solaredge-mcp-server")
+_INSTRUCTIONS = """\
+SolarEdge sites with a DC-coupled battery (StorEdge) report two different
+"production" numbers, and the distinction matters for "how much did the system
+produce?":
+
+- `ac_production` / `energy_today_wh` come from the inverter's AC production
+  meter. PV energy that charges the battery over the DC bus never crosses this
+  meter, so on sunny days with a charging battery this UNDER-reports PV.
+- `pv_generation` / `pv_generation_today_wh` add the net energy stored in the
+  battery back in (from storageData) and match the figure shown in the
+  SolarEdge mobile app / HEMS portal.
+
+For "how much PV did the system generate?" prefer `pv_generation`. Use
+`ac_production` only for AC-side energy-balance math (production =
+self_consumption + feed_in). When `ac_grid_charging` is true the battery was
+charged from the grid (not PV), so `pv_generation` may be slightly overstated.
+"""
+
+mcp = FastMCP(name="solaredge-mcp-server", instructions=_INSTRUCTIONS)
 
 _client: SolarEdgeClient | None = None
 
@@ -35,7 +53,9 @@ def _site_id() -> int:
 @mcp.tool()
 def solaredge_live_status() -> dict[str, Any]:
     """Current power, energy flow (PV/battery/grid/load), battery charge level,
-    and today/this-month/lifetime production for the configured site."""
+    and today/this-month/lifetime production for the configured site.
+    `energy_today_wh` is AC production; `pv_generation_today_wh` adds the energy
+    stored in the DC-coupled battery and matches the SolarEdge app/HEMS."""
     try:
         data, calls = _live_status(get_client(), _site_id())
         return base.success_envelope("solaredge_live_status", data, calls)
@@ -53,7 +73,10 @@ def solaredge_energy_analysis(
     """Energy balance and derived metrics (self-consumption rate, self-sufficiency)
     over a period. time_range: today|1d|1w|1m|3m|1y|custom. For 'custom' supply
     start_date and end_date as 'YYYY-MM-DD HH:MM:SS'. meters: optional comma list
-    (Production,Consumption,SelfConsumption,FeedIn,Purchased)."""
+    (Production,Consumption,SelfConsumption,FeedIn,Purchased). The summary reports
+    both `ac_production` (inverter AC meter) and `pv_generation` (= AC + net
+    battery storage), the latter matching the SolarEdge app/HEMS for DC-coupled
+    batteries."""
     try:
         data, calls = _energy_analysis(
             get_client(), _site_id(), time_range, start_date, end_date, meters

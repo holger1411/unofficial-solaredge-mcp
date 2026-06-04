@@ -127,6 +127,29 @@ class SolarEdgeClient:
         params = {"startTime": start_time, "endTime": end_time}
         return self._get(f"/site/{site_id}/storageData", params, ttl=TTL_TIMESERIES)
 
+    def get_storage_data_range(
+        self, site_id: int, start_time: str, end_time: str
+    ) -> dict[str, Any]:
+        """Fetch storageData across a span longer than the API's one-week limit.
+
+        Splits the range into <=7-day windows, fetches each, and stitches the
+        per-battery telemetries back together (matched by serial number) in
+        chronological order. Returns a `storageData`-shaped dict.
+        """
+        from .timeframe import storage_windows
+
+        merged: dict[str, dict[str, Any]] = {}
+        order: list[str] = []
+        for win_start, win_end in storage_windows(start_time, end_time):
+            data = self.get_storage_data(site_id, win_start, win_end)
+            for battery in data.get("storageData", {}).get("batteries", []):
+                serial = battery.get("serialNumber") or ""
+                if serial not in merged:
+                    merged[serial] = {**battery, "telemetries": []}
+                    order.append(serial)
+                merged[serial]["telemetries"].extend(battery.get("telemetries", []))
+        return {"batteries": [merged[s] for s in order]}
+
     def get_details(self, site_id: int) -> dict[str, Any]:
         return self._get(f"/site/{site_id}/details", ttl=TTL_STATIC)
 

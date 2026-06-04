@@ -1,7 +1,40 @@
 # tests/test_metrics.py
 from solaredge_mcp.metrics import (
-    safe_ratio, sum_meter_values, energy_summary, battery_soh,
+    safe_ratio, sum_meter_values, energy_summary, battery_soh, battery_energy,
 )
+
+
+def _battery(*powers, grid_charging=None):
+    """Build a storageData dict with one battery, telemetries 6 min (0.1h) apart."""
+    telemetries = []
+    for i, p in enumerate(powers):
+        minute = i * 6
+        tel = {"timeStamp": f"2026-06-04 12:{minute:02d}:00", "power": p}
+        if grid_charging is not None:
+            tel["ACGridCharging"] = grid_charging[i]
+        telemetries.append(tel)
+    return {"batteries": [{"serialNumber": "B1", "telemetries": telemetries}]}
+
+
+def test_battery_energy_integrates_charge_and_discharge():
+    # 0→2000→2000→0 (charge), then 0→-2000→0 (discharge); intervals are 0.1h.
+    storage = _battery(0, 2000, 2000, 0, -2000, 0)
+    result = battery_energy(storage)
+    assert result["charged_wh"] == 400
+    assert result["discharged_wh"] == 200
+    assert result["net_stored_wh"] == 200
+
+
+def test_battery_energy_none_without_batteries():
+    assert battery_energy({"batteries": []}) is None
+    assert battery_energy({}) is None
+
+
+def test_battery_energy_flags_ac_grid_charging():
+    no_grid = battery_energy(_battery(0, 1000, 0))
+    assert no_grid["ac_grid_charging"] is False
+    with_grid = battery_energy(_battery(0, 1000, 0, grid_charging=[0, 500, 0]))
+    assert with_grid["ac_grid_charging"] is True
 
 
 def test_safe_ratio_normal():

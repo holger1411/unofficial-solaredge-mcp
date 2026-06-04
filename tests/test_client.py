@@ -83,3 +83,29 @@ def test_timeout_maps_to_server_error():
     client = make_client()
     with pytest.raises(ServerError):
         client.get_overview(1)
+
+
+@respx.mock
+def test_get_storage_data_range_chunks_and_merges_by_serial():
+    def handler(request):
+        start = request.url.params["startTime"]
+        # one telemetry per window, tagged by the window's start day
+        day = start[8:10]
+        return httpx.Response(200, json={"storageData": {"batteries": [
+            {"serialNumber": "B1", "telemetries": [
+                {"timeStamp": f"2026-05-{day} 06:00:00", "power": 100}
+            ]}
+        ]}})
+
+    route = respx.get(f"{BASE}/site/1/storageData").mock(side_effect=handler)
+    client = make_client()
+    merged = client.get_storage_data_range(
+        1, "2026-05-01 00:00:00", "2026-05-10 00:00:00"
+    )
+    # 9 days -> two windows (7 + 2) -> two HTTP calls
+    assert route.call_count == 2
+    batteries = merged["batteries"]
+    assert len(batteries) == 1
+    assert batteries[0]["serialNumber"] == "B1"
+    stamps = [t["timeStamp"] for t in batteries[0]["telemetries"]]
+    assert stamps == ["2026-05-01 06:00:00", "2026-05-08 06:00:00"]

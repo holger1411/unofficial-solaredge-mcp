@@ -73,6 +73,26 @@ def resolve_energy_window(
     return start.strftime(DATETIME_FMT), end.strftime(DATETIME_FMT), time_unit
 
 
+def storage_windows(
+    start_time: str, end_time: str, max_days: int = 7
+) -> list[tuple[str, str]]:
+    """Split [start_time, end_time] into contiguous windows of at most max_days.
+
+    The SolarEdge storageData endpoint accepts at most a one-week span per call,
+    so longer ranges must be fetched in chunks and stitched back together.
+    """
+    start = dt.datetime.strptime(start_time, DATETIME_FMT)
+    end = dt.datetime.strptime(end_time, DATETIME_FMT)
+    step = dt.timedelta(days=max_days)
+    windows: list[tuple[str, str]] = []
+    cursor = start
+    while cursor < end:
+        chunk_end = min(cursor + step, end)
+        windows.append((cursor.strftime(DATETIME_FMT), chunk_end.strftime(DATETIME_FMT)))
+        cursor = chunk_end
+    return windows
+
+
 def lookback_dates(
     lookback_days: int, now: dt.datetime | None = None
 ) -> tuple[str, str]:

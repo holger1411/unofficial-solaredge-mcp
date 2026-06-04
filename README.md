@@ -19,10 +19,31 @@ so the assistant gets ready-made insights instead of raw payloads:
 
 | Tool | What it returns |
 |------|-----------------|
-| **`solaredge_live_status`** | Current power, live energy flow (PV / battery / grid / load), battery charge level, and today / this-month / lifetime production. |
-| **`solaredge_energy_analysis`** | Production, consumption, self-consumption, feed-in and grid-purchase over a period, plus derived **self-consumption rate** and **self-sufficiency (autarky)**. |
+| **`solaredge_live_status`** | Current power, live energy flow (PV / battery / grid / load), battery charge level, and today / this-month / lifetime production. Reports both `energy_today_wh` (AC) and `pv_generation_today_wh` (true PV, matches the SolarEdge app). |
+| **`solaredge_energy_analysis`** | Production, consumption, self-consumption, feed-in and grid-purchase over a period, plus derived **self-consumption rate** and **self-sufficiency (autarky)**. The summary reports both `ac_production` and `pv_generation` (see below). |
 | **`solaredge_diagnosis`** | Inverter status & firmware, data freshness, and (in `comprehensive` mode) battery state of charge and State of Health. |
 | **`solaredge_forecast`** | A **heuristic** production estimate from the historical daily average. The SolarEdge API has no forecast endpoint, so this is a simple statistical projection and is clearly labelled as an estimate (no weather data). |
+
+### AC production vs. PV generation (DC-coupled batteries)
+
+Sites with a DC-coupled battery (StorEdge) expose two different "production"
+figures, and confusing them is a common source of "the numbers don't match the
+app" reports:
+
+- **AC production** (`ac_production`, `energy_today_wh`) — the inverter's AC
+  production meter. PV energy that charges the battery over the DC bus never
+  crosses this meter, so on sunny days with a charging battery it
+  **under-reports** PV.
+- **PV generation** (`pv_generation`, `pv_generation_today_wh`) — AC production
+  plus the net energy stored in the battery (integrated from `storageData`).
+  This matches the value shown in the SolarEdge mobile app / HEMS portal.
+
+Use `pv_generation` for "how much did the system generate?" and `ac_production`
+for AC-side energy-balance math (`production = self_consumption + feed_in`).
+When `ac_grid_charging` is true the battery was charged from the grid rather
+than from PV, so `pv_generation` may be slightly overstated. Adding the battery
+correction costs one extra `storageData` API call per analysis (chunked into
+≤ 1-week windows for longer ranges, since that is the endpoint's limit).
 
 ## Prerequisites
 
