@@ -86,6 +86,20 @@ def test_timeout_maps_to_server_error():
 
 
 @respx.mock
+def test_transport_error_message_never_contains_the_api_key():
+    # httpx error strings can include the request URL; the api_key travels in
+    # the query string, so the raised message must not echo the original error.
+    respx.get(f"{BASE}/site/1/overview").mock(
+        side_effect=httpx.ConnectError(f"failed for {BASE}/site/1/overview?api_key=KEY")
+    )
+    client = make_client()
+    with pytest.raises(ServerError) as exc_info:
+        client.get_overview(1)
+    assert "KEY" not in str(exc_info.value)
+    assert "ConnectError" in str(exc_info.value)
+
+
+@respx.mock
 def test_get_storage_data_range_chunks_and_merges_by_serial():
     def handler(request):
         start = request.url.params["startTime"]

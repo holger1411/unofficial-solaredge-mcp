@@ -1,6 +1,6 @@
 [project]
 name = "unofficial-solaredge-mcp"
-version = "0.1.0"
+version = "1.0.0"
 description = "Unofficial MCP server for the SolarEdge Monitoring API"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -8,7 +8,7 @@ license = { text = "MIT" }
 authors = [{ name = "Holger Koenemann", email = "office@holgerkoenemann.de" }]
 keywords = ["mcp", "solaredge", "solar", "claude", "model-context-protocol", "monitoring"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "License :: OSI Approved :: MIT License",
     "Intended Audience :: Developers",
     "Topic :: Home Automation",

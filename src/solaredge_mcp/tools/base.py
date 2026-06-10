@@ -6,7 +6,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-TOOL_VERSION = "0.1.0"
+TOOL_VERSION = "1.0.0"
 
 
 def _now_iso() -> str:

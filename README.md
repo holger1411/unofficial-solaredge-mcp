@@ -1,5 +1,9 @@
 # Unofficial SolarEdge MCP Server
 
+[![CI](https://github.com/holger1411/unofficial-solaredge-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/holger1411/unofficial-solaredge-mcp/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
+
 A lean [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server that
 gives AI assistants like Claude structured access to a
 [SolarEdge](https://www.solaredge.com) PV installation via the official
@@ -102,12 +106,10 @@ Add an entry to your `claude_desktop_config.json`:
 {
   "mcpServers": {
     "solaredge": {
-      "command": "/absolute/path/to/unofficial-solaredge-mcp/.venv/bin/python",
-      "args": ["-m", "solaredge_mcp.server"],
+      "command": "/absolute/path/to/unofficial-solaredge-mcp/.venv/bin/solaredge-mcp",
       "env": {
         "SOLAREDGE_API_KEY": "your_solaredge_api_key_here",
-        "SOLAREDGE_SITE_ID": "1234567",
-        "PYTHONPATH": "/absolute/path/to/unofficial-solaredge-mcp/src"
+        "SOLAREDGE_SITE_ID": "1234567"
       }
     }
   }
@@ -116,8 +118,28 @@ Add an entry to your `claude_desktop_config.json`:
 
 Passing credentials via `env` (rather than relying on a `.env` file) is the most
 reliable approach, because Claude Desktop launches the process from a different
-working directory. `PYTHONPATH` points at `src` so the package is importable
-regardless of the editable-install state.
+working directory.
+
+> **Troubleshooting:** if the server fails to start with
+> `No module named 'solaredge_mcp'` (editable installs can break on some
+> Python/setuptools combinations), use the interpreter directly and point
+> `PYTHONPATH` at `src`:
+>
+> ```json
+> {
+>   "mcpServers": {
+>     "solaredge": {
+>       "command": "/absolute/path/to/unofficial-solaredge-mcp/.venv/bin/python",
+>       "args": ["-m", "solaredge_mcp.server"],
+>       "env": {
+>         "SOLAREDGE_API_KEY": "your_solaredge_api_key_here",
+>         "SOLAREDGE_SITE_ID": "1234567",
+>         "PYTHONPATH": "/absolute/path/to/unofficial-solaredge-mcp/src"
+>       }
+>     }
+>   }
+> }
+> ```
 
 Then fully **quit and restart Claude Desktop**. Try prompts like:
 
@@ -130,11 +152,12 @@ Then fully **quit and restart Claude Desktop**. Try prompts like:
 The server speaks MCP over **stdio**. Any MCP-compatible client can launch it via:
 
 ```bash
-/path/to/.venv/bin/python -m solaredge_mcp.server
+/path/to/unofficial-solaredge-mcp/.venv/bin/solaredge-mcp
 ```
 
-with `SOLAREDGE_API_KEY`, `SOLAREDGE_SITE_ID`, and `PYTHONPATH=/path/to/src` set
-in the environment.
+with `SOLAREDGE_API_KEY` and `SOLAREDGE_SITE_ID` set in the environment
+(or `python -m solaredge_mcp.server` with `PYTHONPATH=/path/to/src`, see the
+troubleshooting note above).
 
 ## Rate limits & caching
 

@@ -78,7 +78,9 @@ class SolarEdgeClient:
         except httpx.TimeoutException as exc:
             raise ServerError("Request to SolarEdge timed out.") from exc
         except httpx.HTTPError as exc:
-            raise ServerError(f"HTTP request failed: {exc}") from exc
+            # str(exc) can contain the request URL, whose query string holds
+            # the api_key — expose only the exception type.
+            raise ServerError(f"HTTP request failed ({type(exc).__name__}).") from exc
 
         if response.status_code >= 400:
             raise map_http_status(response.status_code, response.text)
