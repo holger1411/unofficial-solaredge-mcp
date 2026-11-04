@@ -1,87 +1,61 @@
 # tests/test_metrics.py
+import pytest
+
 from solaredge_mcp.metrics import (
-    safe_ratio, sum_meter_values, energy_summary, battery_soh, battery_energy,
+    energy_balance, latest_point, normalize_overview, safe_ratio, series_points, series_total,
 )
+from solaredge_mcp.timeframe import parse_api_timestamp
+
+from . import fixtures as fx
 
 
-def _battery(*powers, grid_charging=None):
-    """Build a storageData dict with one battery, telemetries 6 min (0.1h) apart."""
-    telemetries = []
-    for i, p in enumerate(powers):
-        minute = i * 6
-        tel = {"timeStamp": f"2026-06-04 12:{minute:02d}:00", "power": p}
-        if grid_charging is not None:
-            tel["ACGridCharging"] = grid_charging[i]
-        telemetries.append(tel)
-    return {"batteries": [{"serialNumber": "B1", "telemetries": telemetries}]}
-
-
-def test_battery_energy_integrates_charge_and_discharge():
-    # 0→2000→2000→0 (charge), then 0→-2000→0 (discharge); intervals are 0.1h.
-    storage = _battery(0, 2000, 2000, 0, -2000, 0)
-    result = battery_energy(storage)
-    assert result["charged_wh"] == 400
-    assert result["discharged_wh"] == 200
-    assert result["net_stored_wh"] == 200
-
-
-def test_battery_energy_none_without_batteries():
-    assert battery_energy({"batteries": []}) is None
-    assert battery_energy({}) is None
-
-
-def test_battery_energy_flags_ac_grid_charging():
-    no_grid = battery_energy(_battery(0, 1000, 0))
-    assert no_grid["ac_grid_charging"] is False
-    with_grid = battery_energy(_battery(0, 1000, 0, grid_charging=[0, 500, 0]))
-    assert with_grid["ac_grid_charging"] is True
-
-
-def test_safe_ratio_normal():
+def test_safe_ratio():
     assert safe_ratio(1, 4) == 0.25
+    assert safe_ratio(1, 0) is None
+    assert safe_ratio(None, 4) is None
 
 
-def test_safe_ratio_zero_denominator_is_none():
-    assert safe_ratio(5, 0) is None
-    assert safe_ratio(5, None) is None
+def test_latest_point_skips_null():
+    point = latest_point(fx.POWER)
+    assert point[1] == pytest.approx(3723.5825)
+    assert point[2] == fx.T3
 
 
-def test_sum_meter_values_skips_nulls():
-    meter = {"values": [{"value": 10}, {"value": None}, {"value": 5}, {}]}
-    assert sum_meter_values(meter) == 15
+def test_latest_point_prefers_requested_timestamp():
+    at = parse_api_timestamp(fx.T2)
+    assert latest_point(fx.METERS_GRID_ONLY["meters"]["64010276"]["importPower"], at)[1] == 50.0
 
 
-def test_energy_summary_full():
-    details = {
-        "unit": "Wh",
-        "meters": [
-            {"type": "Production", "values": [{"value": 1000}]},
-            {"type": "Consumption", "values": [{"value": 800}]},
-            {"type": "SelfConsumption", "values": [{"value": 600}]},
-            {"type": "FeedIn", "values": [{"value": 400}]},
-            {"type": "Purchased", "values": [{"value": 200}]},
-        ],
-    }
-    summary = energy_summary(details)
-    assert summary["production"] == 1000
-    assert summary["consumption"] == 800
-    assert summary["self_consumption_rate"] == 0.6
-    assert summary["self_sufficiency_rate"] == 0.75
-    assert summary["unit"] == "Wh"
+def test_units_normalized():
+    assert series_total({"unit": "KWH", "values": [{"timestamp": fx.T1, "value": 1.5}]}) == 1500.0
+    assert series_points({"unit": "KW", "values": [{"timestamp": fx.T1, "value": 2}]})[0][1] == 2000.0
 
 
-def test_energy_summary_production_only():
-    details = {"unit": "Wh", "meters": [
-        {"type": "Production", "values": [{"value": 1000}]},
-    ]}
-    summary = energy_summary(details)
-    assert summary["production"] == 1000
-    assert summary["consumption"] is None
-    assert summary["self_consumption_rate"] is None
-    assert summary["self_sufficiency_rate"] is None
+def test_percentage_fraction_is_scaled_to_percent():
+    soe = fx.STORAGE["storage"]["7B05530B"]["stateOfEnergy"]
+    assert latest_point(soe)[1] == pytest.approx(36.666662)
+    # Values already on a 0..100 scale are kept.
+    assert latest_point({"unit": "PERCENTAGE", "values": [{"timestamp": fx.T1, "value": 65.2}]})[1] == 65.2
+    assert latest_point({"unit": "PERCENTAGE_100", "values": [{"timestamp": fx.T1, "value": 0.5}]})[1] == 0.5
 
 
-def test_battery_soh():
-    assert battery_soh(nameplate=10000, full_pack_energy_available=9000) == 0.9
-    assert battery_soh(nameplate=0, full_pack_energy_available=9000) is None
-    assert battery_soh(nameplate=None, full_pack_energy_available=9000) is None
+def test_normalize_overview_handles_block_units():
+    o = normalize_overview({"production": {"total": 6.4, "unit": "KWH", "toGrid": 0.1},
+                            "consumption": {"total": 0.03, "unit": "MWH", "fromGrid": 0.0185}})
+    assert o["pv_generation_wh"] == pytest.approx(6400)
+    assert o["feed_in_wh"] == pytest.approx(100)
+    assert o["consumption_wh"] == pytest.approx(30000)
+    assert o["grid_import_wh"] == pytest.approx(18500)
+
+
+def test_energy_balance_rates():
+    b = energy_balance(fx.OVERVIEW)
+    assert b["pv_generation"] == pytest.approx(6398.1294)
+    assert b["battery_charged"] == pytest.approx(1836.8899)
+    assert b["self_consumption_rate"] == pytest.approx((6398.1294 - 45.870003) / 6398.1294)
+    assert b["self_sufficiency_rate"] == pytest.approx((30526.525 - 18501.39) / 30526.525)
+
+
+def test_energy_balance_missing_blocks():
+    b = energy_balance({})
+    assert b["pv_generation"] is None and b["self_consumption_rate"] is None

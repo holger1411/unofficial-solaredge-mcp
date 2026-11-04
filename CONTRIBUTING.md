@@ -27,7 +27,7 @@ call the live API (it would consume the daily request budget and leak secrets).
 - **Follow TDD:** write a failing test first, then the implementation.
 - **Keep the layering:** all HTTP knowledge lives in `client.py`; tools are pure
   functions that take a client and return `(data, api_call_count)`.
-- **Never log or commit secrets.** The API key must never appear in logs, cache
+- **Never log or commit secrets.** Client secrets, access and refresh tokens must never appear in logs, cache
   keys, error messages, tests, or fixtures.
 - **English** for code, comments, docs, and commit messages.
 - Run `pytest` and make sure everything is green before opening a PR.

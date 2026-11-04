@@ -1,51 +1,59 @@
 # src/solaredge_mcp/client.py
-"""HTTP client for the SolarEdge Monitoring API.
+"""HTTP client for the SolarEdge Monitoring API V2 (OAuth Site Access).
 
-The single place that knows about HTTP: injects the api_key, enforces the
-daily-request limit, caches responses, and maps errors. Endpoint methods return
-the raw parsed JSON. The api_key is never part of a cache key or a log line.
+The single place that knows about HTTP: adds the bearer token, enforces the
+daily credit budget, caches responses by volatility and maps errors. Endpoint
+methods return the raw parsed JSON. Tokens are sent only in the
+``Authorization`` header — never in URLs, cache keys, logs or error messages.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import threading
-from typing import Any
+from typing import Any, Callable, Sequence
 
 import httpx
 
 from .cache import ResponseCache
 from .config import Settings
 from .errors import DailyLimitExceeded, ServerError, map_http_status
+from .oauth import OAuthClient
+from .token_store import build_token_store
 
-# TTLs (seconds) by data volatility.
-TTL_LIVE = 120          # overview, currentPowerFlow
-TTL_TIMESERIES = 900    # energyDetails, energy, storageData
-TTL_STATIC = 3600       # inventory, details
+# TTLs (seconds) by data volatility. Live data has 15-minute resolution.
+TTL_LIVE = 900           # overview, live power/meter/storage windows
+TTL_TIMESERIES = 3600    # historical windows (energy, telemetry)
+TTL_STATIC = 6 * 3600    # site metadata, devices, lifetime energy
+
+Params = Sequence[tuple[str, Any]]
 
 
 class SolarEdgeClient:
     def __init__(
         self,
         settings: Settings,
+        oauth: OAuthClient | None = None,
         cache: ResponseCache | None = None,
         http_client: httpx.Client | None = None,
     ) -> None:
         self._settings = settings
+        self._oauth = oauth or OAuthClient(settings, build_token_store(settings))
         self._cache = cache or ResponseCache()
         self._http = http_client or httpx.Client(
-            base_url=settings.base_url, timeout=settings.request_timeout
+            base_url=settings.base_url.rstrip("/"), timeout=settings.request_timeout
         )
         self._lock = threading.Lock()
         self._count_date = dt.date.today()
         self._daily_count = 0
-        self.network_calls = 0  # monotonic count of real HTTP calls this process
+        self.network_calls = 0  # monotonic count of real API calls this process
+        self.ratelimit_remaining_minute: str | None = None
 
     # -- internal -----------------------------------------------------------
 
-    def _cache_key(self, path: str, params: dict[str, Any]) -> str:
-        items = sorted(params.items())
-        query = "&".join(f"{k}={v}" for k, v in items)
+    @staticmethod
+    def _cache_key(path: str, params: Params) -> str:
+        query = "&".join(f"{k}={v}" for k, v in sorted(params, key=lambda kv: (kv[0], str(kv[1]))))
         return f"{path}?{query}"
 
     def _reserve_daily_slot(self) -> None:
@@ -54,106 +62,131 @@ class SolarEdgeClient:
             if today != self._count_date:
                 self._count_date = today
                 self._daily_count = 0
-            if self._daily_count >= self._settings.daily_request_limit:
+            limit = self._settings.daily_request_limit
+            if self._daily_count >= limit:
                 raise DailyLimitExceeded(
-                    f"Daily request limit of {self._settings.daily_request_limit} reached.",
-                    {"limit": self._settings.daily_request_limit},
+                    f"Daily request budget of {limit} SolarEdge API calls reached "
+                    "(SOLAREDGE_DAILY_REQUEST_LIMIT). The free tier allows 2,000 "
+                    "credits per month.",
+                    {"limit": limit},
                 )
             self._daily_count += 1
 
-    def _get(
-        self, path: str, params: dict[str, Any] | None = None, ttl: float = TTL_LIVE
-    ) -> dict[str, Any]:
-        params = params or {}
+    def _send(self, path: str, params: Params, force_refresh: bool) -> httpx.Response:
+        token = self._oauth.get_access_token(force_refresh=force_refresh)
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+        self.network_calls += 1
+        try:
+            return self._http.get(path, params=list(params), headers=headers)
+        except httpx.TimeoutException as exc:
+            raise ServerError("Request to SolarEdge timed out.") from exc
+        except httpx.HTTPError as exc:
+            raise ServerError(f"HTTP request failed ({type(exc).__name__}).") from exc
+
+    def _get(self, path: str, params: Params = (), ttl: float = TTL_LIVE) -> Any:
+        params = list(params)
         cache_key = self._cache_key(path, params)
         cached = self._cache.get(cache_key)
         if cached is not None:
             return cached
 
         self._reserve_daily_slot()
-        request_params = {**params, "api_key": self._settings.api_key}
-        self.network_calls += 1
-        try:
-            response = self._http.get(path, params=request_params)
-        except httpx.TimeoutException as exc:
-            raise ServerError("Request to SolarEdge timed out.") from exc
-        except httpx.HTTPError as exc:
-            # str(exc) can contain the request URL, whose query string holds
-            # the api_key — expose only the exception type.
-            raise ServerError(f"HTTP request failed ({type(exc).__name__}).") from exc
+        response = self._send(path, params, force_refresh=False)
+        if response.status_code == 401:
+            # Access token revoked/expired early: refresh once and retry.
+            response = self._send(path, params, force_refresh=True)
 
+        remaining = response.headers.get("x-ratelimit-remaining-minute")
+        if remaining is not None:
+            self.ratelimit_remaining_minute = remaining
         if response.status_code >= 400:
-            raise map_http_status(response.status_code, response.text)
+            raise map_http_status(response.status_code, response.text, response.headers)
 
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise ServerError("SolarEdge returned invalid JSON.") from exc
         self._cache.set(cache_key, data, ttl)
         return data
 
+    def cached(self, key: str, ttl: float, compute: Callable[[], Any]) -> Any:
+        """Cache a derived value (e.g. lifetime energy) under a stable key."""
+        cache_key = f"derived:{key}"
+        value = self._cache.get(cache_key)
+        if value is None:
+            value = compute()
+            if value is not None:
+                self._cache.set(cache_key, value, ttl)
+        return value
+
+    @staticmethod
+    def _window(start: str, end: str) -> list[tuple[str, str]]:
+        return [("from", start), ("to", end)]
+
     # -- endpoints ----------------------------------------------------------
 
-    def get_overview(self, site_id: int) -> dict[str, Any]:
-        return self._get(f"/site/{site_id}/overview", ttl=TTL_LIVE)
+    def get_site(self, site_id: int) -> dict[str, Any]:
+        return self._get(f"/sites/{site_id}", ttl=TTL_STATIC)
 
-    def get_current_power_flow(self, site_id: int) -> dict[str, Any]:
-        return self._get(f"/site/{site_id}/currentPowerFlow", ttl=TTL_LIVE)
-
-    def get_energy_details(
+    def get_overview(
         self,
         site_id: int,
-        start_time: str,
-        end_time: str,
-        time_unit: str,
-        meters: str | None = None,
+        start: str | None = None,
+        end: str | None = None,
+        ttl: float = TTL_LIVE,
     ) -> dict[str, Any]:
-        params: dict[str, Any] = {
-            "startTime": start_time,
-            "endTime": end_time,
-            "timeUnit": time_unit,
-        }
-        if meters:
-            params["meters"] = meters
-        return self._get(f"/site/{site_id}/energyDetails", params, ttl=TTL_TIMESERIES)
+        """Energy balance; without a window: midnight (site time) until now."""
+        params = self._window(start, end) if start and end else []
+        return self._get(f"/sites/{site_id}/overview", params, ttl=ttl)
+
+    def get_power(
+        self, site_id: int, start: str, end: str, ttl: float = TTL_LIVE
+    ) -> dict[str, Any]:
+        params = [("resolution", "QUARTER_HOUR"), ("unit", "W"), *self._window(start, end)]
+        return self._get(f"/sites/{site_id}/power", params, ttl=ttl)
 
     def get_energy(
-        self, site_id: int, start_date: str, end_date: str, time_unit: str = "DAY"
+        self,
+        site_id: int,
+        start: str,
+        end: str,
+        resolution: str = "DAY",
+        ttl: float = TTL_TIMESERIES,
     ) -> dict[str, Any]:
-        params = {"startDate": start_date, "endDate": end_date, "timeUnit": time_unit}
-        return self._get(f"/site/{site_id}/energy", params, ttl=TTL_TIMESERIES)
+        params = [("resolution", resolution), ("unit", "WH"), *self._window(start, end)]
+        return self._get(f"/sites/{site_id}/energy", params, ttl=ttl)
 
-    def get_inventory(self, site_id: int) -> dict[str, Any]:
-        return self._get(f"/site/{site_id}/inventory", ttl=TTL_STATIC)
+    def get_devices(
+        self, site_id: int, types: Sequence[str] = ("INVERTER", "METER", "BATTERY")
+    ) -> list[dict[str, Any]]:
+        params = [("types", t) for t in types]
+        return self._get(f"/sites/{site_id}/devices", params, ttl=TTL_STATIC)
 
-    def get_storage_data(
-        self, site_id: int, start_time: str, end_time: str
+    def _telemetry(
+        self, path: str, start: str, end: str, resolution: str, ttl: float
     ) -> dict[str, Any]:
-        params = {"startTime": start_time, "endTime": end_time}
-        return self._get(f"/site/{site_id}/storageData", params, ttl=TTL_TIMESERIES)
+        params = [("resolution", resolution), *self._window(start, end)]
+        return self._get(path, params, ttl=ttl)
 
-    def get_storage_data_range(
-        self, site_id: int, start_time: str, end_time: str
+    def get_meters_telemetry(
+        self, site_id: int, start: str, end: str,
+        resolution: str = "QUARTER_HOUR", ttl: float = TTL_LIVE,
     ) -> dict[str, Any]:
-        """Fetch storageData across a span longer than the API's one-week limit.
+        return self._telemetry(f"/sites/{site_id}/meters/telemetry", start, end, resolution, ttl)
 
-        Splits the range into <=7-day windows, fetches each, and stitches the
-        per-battery telemetries back together (matched by serial number) in
-        chronological order. Returns a `storageData`-shaped dict.
-        """
-        from .timeframe import storage_windows
+    def get_storage_telemetry(
+        self, site_id: int, start: str, end: str,
+        resolution: str = "QUARTER_HOUR", ttl: float = TTL_LIVE,
+    ) -> dict[str, Any]:
+        return self._telemetry(f"/sites/{site_id}/storage/telemetry", start, end, resolution, ttl)
 
-        merged: dict[str, dict[str, Any]] = {}
-        order: list[str] = []
-        for win_start, win_end in storage_windows(start_time, end_time):
-            data = self.get_storage_data(site_id, win_start, win_end)
-            for battery in data.get("storageData", {}).get("batteries", []):
-                serial = battery.get("serialNumber") or ""
-                if serial not in merged:
-                    merged[serial] = {**battery, "telemetries": []}
-                    order.append(serial)
-                merged[serial]["telemetries"].extend(battery.get("telemetries", []))
-        return {"batteries": [merged[s] for s in order]}
-
-    def get_details(self, site_id: int) -> dict[str, Any]:
-        return self._get(f"/site/{site_id}/details", ttl=TTL_STATIC)
+    def get_inverters_telemetry(
+        self, site_id: int, start: str, end: str,
+        resolution: str = "HOUR", ttl: float = TTL_TIMESERIES,
+    ) -> dict[str, Any]:
+        return self._telemetry(
+            f"/sites/{site_id}/inverters/telemetry", start, end, resolution, ttl
+        )
 
     def close(self) -> None:
         self._http.close()

@@ -5,74 +5,64 @@ import pytest
 
 from solaredge_mcp.errors import ValidationError
 from solaredge_mcp.timeframe import (
-    resolve_energy_window, lookback_dates, storage_windows,
+    hourly_window, iso_z, live_window, parse_api_timestamp, resolve_range, site_zone,
+    split_windows,
 )
 
-NOW = dt.datetime(2026, 6, 1, 12, 0, 0)
+UTC = dt.timezone.utc
+NOW = dt.datetime(2026, 11, 4, 10, 7, 31, tzinfo=UTC)
 
 
-def test_today_uses_quarter_hour():
-    start, end, unit = resolve_energy_window("today", now=NOW)
-    assert start == "2026-06-01 00:00:00"
-    assert end == "2026-06-01 12:00:00"
-    assert unit == "QUARTER_OF_AN_HOUR"
+def test_iso_z_converts_offsets_to_utc_instants():
+    berlin = dt.datetime(2026, 11, 4, 9, 57, 30, tzinfo=dt.timezone(dt.timedelta(hours=1)))
+    assert iso_z(berlin) == "2026-11-04T08:57:30Z"
+    assert iso_z(dt.datetime(2026, 11, 4, 8, 57, 30)) == "2026-11-04T08:57:30Z"
 
 
-def test_one_week_uses_hour():
-    _, _, unit = resolve_energy_window("1w", now=NOW)
-    assert unit == "HOUR"
+def test_live_window_is_last_hour_aligned_to_quarter_hour():
+    assert live_window(NOW) == ("2026-11-04T09:00:00Z", "2026-11-04T10:00:00Z")
+    # Stable within the same 15-minute bucket -> stable cache key.
+    assert live_window(NOW + dt.timedelta(minutes=7)) == live_window(NOW)
 
 
-def test_three_months_uses_day():
-    _, _, unit = resolve_energy_window("3m", now=NOW)
-    assert unit == "DAY"
+def test_hourly_window():
+    assert hourly_window(NOW) == ("2026-11-03T10:00:00Z", "2026-11-04T10:00:00Z")
 
 
-def test_custom_requires_both_dates():
+def test_parse_api_timestamp_keeps_offset():
+    ts = parse_api_timestamp("2026-11-04T08:45:00+01:00")
+    assert ts.utcoffset() == dt.timedelta(hours=1)
+    assert parse_api_timestamp("2026-11-04T07:45:00Z") == ts
+    assert parse_api_timestamp("garbage") is None
+
+
+def test_resolve_relative_range():
+    start, end = resolve_range("1w", NOW)
+    assert end - start == dt.timedelta(days=7)
+
+
+def test_resolve_custom_naive_dates_use_site_timezone():
+    start, end = resolve_range("custom", NOW, "2026-11-01", "2026-11-02 12:00:00", site_zone("Europe/Berlin"))
+    assert iso_z(start) == "2026-10-31T23:00:00Z"
+    assert iso_z(end) == "2026-11-02T11:00:00Z"
+
+
+@pytest.mark.parametrize("args", [
+    ("bogus", None, None), ("custom", None, None), ("custom", "2026-11-02", "2026-11-01"),
+    ("custom", "2024-01-01", "2026-01-01"), ("custom", "nope", "2026-01-01"),
+])
+def test_resolve_invalid(args):
     with pytest.raises(ValidationError):
-        resolve_energy_window("custom", now=NOW, start_date="2026-05-01")
+        resolve_range(args[0], NOW, args[1], args[2])
 
 
-def test_custom_over_one_year_rejected():
-    with pytest.raises(ValidationError):
-        resolve_energy_window(
-            "custom", now=NOW,
-            start_date="2024-01-01 00:00:00", end_date="2026-01-02 00:00:00",
-        )
+def test_site_zone_fallback_is_utc():
+    assert site_zone(None) is UTC
+    assert site_zone("Not/AZone") is UTC
 
 
-def test_custom_end_before_start_rejected():
-    with pytest.raises(ValidationError):
-        resolve_energy_window(
-            "custom", now=NOW,
-            start_date="2026-05-10 00:00:00", end_date="2026-05-01 00:00:00",
-        )
-
-
-def test_invalid_range_rejected():
-    with pytest.raises(ValidationError):
-        resolve_energy_window("decade", now=NOW)
-
-
-def test_lookback_dates():
-    start, end = lookback_dates(14, now=NOW)
-    assert end == "2026-06-01"
-    assert start == "2026-05-18"
-
-
-def test_storage_windows_single_when_within_limit():
-    windows = storage_windows("2026-05-01 00:00:00", "2026-05-05 00:00:00")
-    assert windows == [("2026-05-01 00:00:00", "2026-05-05 00:00:00")]
-
-
-def test_storage_windows_chunks_long_range_into_max_7_days():
-    windows = storage_windows("2026-05-01 00:00:00", "2026-05-16 12:00:00")
-    assert windows == [
-        ("2026-05-01 00:00:00", "2026-05-08 00:00:00"),
-        ("2026-05-08 00:00:00", "2026-05-15 00:00:00"),
-        ("2026-05-15 00:00:00", "2026-05-16 12:00:00"),
-    ]
-    # contiguous and covering: each chunk <= 7 days
-    for s, e in windows:
-        span = dt.datetime.fromisoformat(e) - dt.datetime.fromisoformat(s)
-        assert span <= dt.timedelta(days=7)
+def test_split_windows():
+    start = NOW
+    windows = split_windows(start, start + dt.timedelta(days=60), dt.timedelta(days=28))
+    assert len(windows) == 3
+    assert windows[0][0] == start and windows[-1][1] == start + dt.timedelta(days=60)

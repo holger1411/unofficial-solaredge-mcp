@@ -1,90 +1,66 @@
 # tests/test_tool_diagnosis.py
 import datetime as dt
 
+import httpx
+import pytest
+import respx
+
+from solaredge_mcp.client import SolarEdgeClient
+from solaredge_mcp.errors import ValidationError
+from solaredge_mcp.oauth import OAuthClient
 from solaredge_mcp.tools.diagnosis import diagnosis
 
-NOW = dt.datetime(2026, 6, 1, 12, 0, 0)
+from . import fixtures as fx
+from .conftest import BASE, TOKEN_URL, MemoryStore, make_settings
+
+NOW = dt.datetime(2026, 11, 4, 10, 7, 0, tzinfo=dt.timezone.utc)
 
 
-class FakeClient:
-    def __init__(self):
-        self.network_calls = 0
-        self.storage_called = False
-
-    def get_inventory(self, site_id):
-        self.network_calls += 1
-        return {"Inventory": {"inverters": [
-            {"name": "Inverter 1", "model": "SE16K",
-             "serialNumber": "7F1-00", "cpuVersion": "2.52.311"},
-        ]}}
-
-    def get_overview(self, site_id):
-        self.network_calls += 1
-        return {"overview": {"lastUpdateTime": "2026-06-01 11:55:00"}}
-
-    def get_storage_data(self, site_id, start_time, end_time):
-        self.network_calls += 1
-        self.storage_called = True
-        return {"storageData": {"batteryCount": 1, "batteries": [{
-            "serialNumber": "BAT-1", "nameplate": 10000, "modelNumber": "LG-1",
-            "telemetries": [{"timeStamp": "2026-06-01 11:50:00", "batteryState": 3,
-                             "stateOfCharge": 75, "fullPackEnergyAvailable": 9000}],
-        }]}}
+def setup(site=fx.SITE, inverter_tel=fx.INVERTER_TELEMETRY):
+    respx.post(TOKEN_URL).mock(return_value=httpx.Response(200, json={
+        "access_token": "A", "refresh_token": "R", "expires_in": 7200}))
+    respx.get(f"{BASE}/sites/1").mock(return_value=httpx.Response(200, json=site))
+    respx.get(f"{BASE}/sites/1/devices").mock(return_value=httpx.Response(200, json=fx.DEVICES))
+    inv = respx.get(f"{BASE}/sites/1/inverters/telemetry").mock(return_value=httpx.Response(200, json=inverter_tel))
+    respx.get(f"{BASE}/sites/1/storage/telemetry").mock(return_value=httpx.Response(200, json=fx.STORAGE_HOURLY))
+    respx.get(f"{BASE}/sites/1/overview").mock(return_value=httpx.Response(200, json=fx.OVERVIEW))
+    settings = make_settings()
+    return SolarEdgeClient(settings, oauth=OAuthClient(settings, MemoryStore())), inv
 
 
-def test_health_check_skips_storage():
-    client = FakeClient()
-    data, calls = diagnosis(client, site_id=1, check_type="health", now=NOW)
-    assert client.storage_called is False
-    assert calls == 2
-    assert data["inverters"][0]["serial_number"] == "7F1-00"
-    assert data["battery"] is None
+@respx.mock
+def test_comprehensive():
+    client, inv = setup()
+    data, calls = diagnosis(client, 1, "comprehensive", now=NOW)
+    assert calls == 5
+    params = inv.calls[0].request.url.params
+    assert params["resolution"] == "HOUR"
+    assert (params["from"], params["to"]) == ("2026-11-03T10:00:00Z", "2026-11-04T10:00:00Z")
+    inverter = data["inverters"][0]
+    assert inverter["firmware_version"] == "4.21.30"
+    assert inverter["latest_power_w"] == 3600.0
+    assert {m["meter_type"] for m in data["meters"]} == {"FeedIn", "Consumption"}
+    battery = data["batteries"][0]
+    assert battery["state_of_energy_pct"] == 36.7
+    assert battery["soh"] is None
+    assert battery["estimated_usable_capacity_wh"] == pytest.approx(8755, abs=1)
+    assert any("State of Health" in n for n in data["notes"])
     assert data["data_freshness"]["is_fresh"] is True
-    assert "recommendations" in data
+    assert data["performance_today"]["specific_yield_kwh_per_kwp"] == pytest.approx(0.646, abs=1e-3)
+    assert data["recommendations"] == ["No issues detected."]
 
 
-def test_comprehensive_includes_battery_soh():
-    client = FakeClient()
-    data, calls = diagnosis(client, site_id=1, check_type="comprehensive", now=NOW)
-    assert client.storage_called is True
+@respx.mock
+def test_health_is_cheaper_and_flags_stale_data():
+    stale_site = {**fx.SITE, "lastUpdateTime": "2026-11-01T10:00:00+01:00"}
+    client, _ = setup(site=stale_site, inverter_tel={"inverters": {}})
+    data, calls = diagnosis(client, 1, "health", now=NOW)
     assert calls == 3
-    assert data["battery"]["state_of_charge_pct"] == 75
-    assert data["battery"]["soh"] == 0.9
-
-
-def test_recommendations_can_be_disabled():
-    client = FakeClient()
-    data, _ = diagnosis(client, site_id=1, check_type="health",
-                        include_recommendations=False, now=NOW)
-    assert "recommendations" not in data
-
-
-def test_stale_data_flagged():
-    client = FakeClient()
-    client.get_overview = lambda site_id: {"overview": {"lastUpdateTime": "2026-05-30 11:55:00"}}
-    data, _ = diagnosis(client, site_id=1, check_type="health", now=NOW)
+    assert data["batteries"] is None
     assert data["data_freshness"]["is_fresh"] is False
+    assert any("stale" in r for r in data["recommendations"])
 
 
-def test_inverter_serial_from_live_SN_field():
-    """Live API returns inverter serial as 'SN', not 'serialNumber'."""
-    client = FakeClient()
-    client.get_inventory = lambda site_id: {"Inventory": {"inverters": [
-        {"name": "Inverter 1", "model": "SE10K", "cpuVersion": "4.24.22",
-         "SN": "7B05530B-DE", "connectedOptimizers": 25},
-    ]}}
-    data, _ = diagnosis(client, site_id=1, check_type="health", now=NOW)
-    assert data["inverters"][0]["serial_number"] == "7B05530B-DE"
-
-
-def test_battery_soc_from_live_batteryPercentageState_field():
-    """Live API returns battery SoC as 'batteryPercentageState', not 'stateOfCharge'."""
-    client = FakeClient()
-    client.get_storage_data = lambda site_id, start_time, end_time: {"storageData": {
-        "batteryCount": 1, "batteries": [{
-            "serialNumber": "BAT-1", "nameplate": 9200, "modelNumber": "SE-9.2",
-            "telemetries": [{"timeStamp": "2026-06-01 11:50:00", "batteryState": 3,
-                             "batteryPercentageState": 88, "fullPackEnergyAvailable": 9031}],
-        }]}}
-    data, _ = diagnosis(client, site_id=1, check_type="comprehensive", now=NOW)
-    assert data["battery"]["state_of_charge_pct"] == 88
+def test_invalid_check_type():
+    with pytest.raises(ValidationError):
+        diagnosis(object(), 1, "bogus", now=NOW)

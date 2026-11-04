@@ -1,41 +1,80 @@
 # tests/test_config.py
-from solaredge_mcp.config import Settings
+import pytest
+
+from solaredge_mcp.config import Settings, get_settings
+from solaredge_mcp.errors import ConfigError
+
+from .conftest import CLIENT_SECRET
 
 
-def test_explicit_values_win():
-    s = Settings(api_key="KEY123", site_id=42, base_url="https://api.test")
-    assert s.api_key == "KEY123"
-    assert s.site_id == 42
-    assert s.base_url == "https://api.test"
-    assert s.daily_request_limit == 300
+def test_defaults(monkeypatch):
+    monkeypatch.setenv("SOLAREDGE_CLIENT_ID", "cid")
+    monkeypatch.setenv("SOLAREDGE_CLIENT_SECRET", "secret")
+    s = get_settings()
+    assert s.base_url == "https://monitoringapi.solaredge.com/v2"
+    assert s.token_url == "https://monitoringapi.solaredge.com/v2/oauth2/token"
+    assert s.redirect_uri == "http://localhost"
+    assert s.daily_request_limit == 60
+    assert s.token_store == "keyring"
+    assert s.keyring_service == "unofficial-solaredge-mcp"
+    assert s.keyring_username == "refresh_token"
+    assert str(s.token_file).endswith(".config/solaredge-mcp/token.json")
+    assert "~" not in str(s.token_file)
+    assert s.site_id is None
 
 
-def test_reads_solaredge_env_vars(monkeypatch, tmp_path):
-    # No .env file in this temp dir; values come from the environment.
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("SOLAREDGE_API_KEY", "FROM_ENV")
-    monkeypatch.setenv("SOLAREDGE_SITE_ID", "7")
-    s = Settings()
-    assert s.api_key == "FROM_ENV"
-    assert s.site_id == 7
+def test_env_overrides(monkeypatch):
+    for k, v in {
+        "SOLAREDGE_CLIENT_ID": "cid", "SOLAREDGE_CLIENT_SECRET": "secret",
+        "SOLAREDGE_SITE_ID": "4265917", "SOLAREDGE_KEYRING_SERVICE": "SOLAREDGE_REFRESH_TOKEN",
+        "SOLAREDGE_KEYRING_USERNAME": "agenticos", "SOLAREDGE_TOKEN_STORE": "file",
+        "SOLAREDGE_DAILY_REQUEST_LIMIT": "100",
+    }.items():
+        monkeypatch.setenv(k, v)
+    s = get_settings()
+    assert s.site_id == 4265917
+    assert (s.keyring_service, s.keyring_username) == ("SOLAREDGE_REFRESH_TOKEN", "agenticos")
+    assert s.token_store == "file"
+    assert s.daily_request_limit == 100
 
 
-def test_env_var_names_are_case_insensitive(monkeypatch, tmp_path):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("solaredge_api_key", "lower_key")
-    monkeypatch.setenv("solaredge_site_id", "9")
-    s = Settings()
-    assert s.api_key == "lower_key"
-    assert s.site_id == 9
+def test_dotenv_file_still_supported(tmp_path):
+    (tmp_path / ".env").write_text("SOLAREDGE_CLIENT_ID=cid\nSOLAREDGE_CLIENT_SECRET=sec\nSOLAREDGE_SITE_ID=7\n")
+    s = get_settings()
+    assert s.client_id == "cid" and s.site_id == 7
 
 
-def test_missing_config_raises_config_error(monkeypatch, tmp_path):
-    import pytest
-    from solaredge_mcp.config import get_settings
-    from solaredge_mcp.errors import ConfigError
+def test_missing_credentials_raise_config_error():
+    with pytest.raises(ConfigError) as excinfo:
+        get_settings()
+    assert "SOLAREDGE_CLIENT_ID" in str(excinfo.value)
+    assert set(excinfo.value.details["fields"]) == {"client_id", "client_secret"}
 
-    monkeypatch.chdir(tmp_path)  # no .env here
-    for var in ("SOLAREDGE_API_KEY", "SOLAREDGE_SITE_ID"):
-        monkeypatch.delenv(var, raising=False)
+
+def test_only_v1_api_key_mentions_retirement(monkeypatch):
+    monkeypatch.setenv("SOLAREDGE_API_KEY", "OLD-V1-KEY")
+    with pytest.raises(ConfigError) as excinfo:
+        get_settings()
+    msg = str(excinfo.value)
+    assert "V1" in msg and "2026-11-03" in msg and "solaredge-mcp auth" in msg
+    assert "OLD-V1-KEY" not in msg
+
+
+def test_secret_not_in_repr():
+    s = Settings(_env_file=None, client_id="cid", client_secret=CLIENT_SECRET)
+    assert CLIENT_SECRET not in repr(s)
+    assert CLIENT_SECRET not in str(s.model_dump())
+
+
+def test_require_site_id():
+    s = Settings(_env_file=None, client_id="cid", client_secret="x")
+    with pytest.raises(ConfigError, match="SOLAREDGE_SITE_ID"):
+        s.require_site_id()
+
+
+def test_invalid_token_store_value(monkeypatch):
+    monkeypatch.setenv("SOLAREDGE_CLIENT_ID", "cid")
+    monkeypatch.setenv("SOLAREDGE_CLIENT_SECRET", "secret")
+    monkeypatch.setenv("SOLAREDGE_TOKEN_STORE", "vault")
     with pytest.raises(ConfigError):
         get_settings()
